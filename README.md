@@ -12,17 +12,73 @@ Stack: **Python (FastAPI) + SQLite** backend, **React (Vite)** frontend.
 
 ## 1. Run the backend
 
-```bash
+Create an isolated virtual environment and install the backend dependencies.
+
+Windows PowerShell:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r backend\requirements.txt
 cd backend
-python3 -m venv venv
-source venv/bin/activate          # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+Copy-Item .env.example .env
+uvicorn app.main:app --reload --port 8000
+```
+
+macOS/Linux:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r backend/requirements.txt
+cd backend
+cp .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
 
 The API is now live at `http://localhost:8000` (docs at `http://localhost:8000/docs`).
 A fresh `digi_calx.db` SQLite file is created automatically on first run in
 the `backend/` folder. Uploaded certificate files are stored in `backend/uploads/`.
+
+Run the focused backend tests from the repository root with:
+
+```bash
+.venv/Scripts/python -m pytest backend/tests -q  # Windows
+.venv/bin/python -m pytest backend/tests -q      # macOS/Linux
+```
+
+### Backend configuration
+
+Backend configuration comes from `DIGICALX_*` environment variables. For local
+development, copy `backend/.env.example` to `backend/.env` and edit only your
+local copy. Never commit `.env` or real credentials.
+
+Supported environments are `development`, `test`, and `production`:
+
+- `DIGICALX_ENVIRONMENT` selects the environment.
+- `DIGICALX_JWT_SECRET` is the JWT signing secret. If omitted in development,
+  the backend generates a cryptographically random, process-local value without
+  logging it. Tokens are consequently invalidated whenever the process restarts.
+  Test and production require an explicit value; production rejects short or
+  placeholder-like secrets.
+- `DIGICALX_JWT_ALGORITHM` selects `HS256`, `HS384`, or `HS512` (default `HS256`).
+- `DIGICALX_ACCESS_TOKEN_EXPIRE_MINUTES` must be positive. Development retains
+  the seven-day prototype default when omitted; test and production require an
+  explicit value.
+- `DIGICALX_DATABASE_URL` may be omitted in development to retain the existing
+  `backend/digi_calx.db` SQLite location. Test and production require an explicit URL.
+- `DIGICALX_CORS_ORIGINS` accepts comma-separated HTTP(S) origins or a JSON string
+  array. Credentialed CORS always requires explicit origins; wildcards, empty
+  production configuration, and malformed origins are rejected.
+- `DIGICALX_ADMIN_BOOTSTRAP_ENABLED` controls first-administrator creation and
+  defaults to `false`.
+- `DIGICALX_ADMIN_BOOTSTRAP_EMAIL` and
+  `DIGICALX_ADMIN_BOOTSTRAP_PASSWORD` are required only when bootstrap is enabled.
+
+Production must explicitly configure the JWT secret, token lifetime, database
+URL, and CORS allowlist before startup. The backend fails configuration validation
+instead of serving requests with unsafe production defaults. This prototype still
+requires a broader security and deployment review before production use.
 
 ## 2. Run the frontend
 
@@ -70,17 +126,24 @@ by default — override with a `.env` file containing `VITE_API_BASE=http://your
 
 ### As admin
 
-Go to `http://localhost:5173/admin/login` and sign in with the default
-admin account, which is created automatically the first time the backend
-starts:
+Administrator accounts are not created by default. To create the first one,
+set the following values in your untracked `backend/.env`, start the backend
+once, and then disable bootstrap again:
 
-```
-Email:    admin@digicalx.pk
-Password: DigiCalX@Admin123
+```dotenv
+DIGICALX_ADMIN_BOOTSTRAP_ENABLED=true
+DIGICALX_ADMIN_BOOTSTRAP_EMAIL=
+DIGICALX_ADMIN_BOOTSTRAP_PASSWORD=
 ```
 
-**Change this password before deploying anywhere real** — see below. From
-the admin console you can:
+Supply a real administrator email and a strong, unique password only in the
+local environment or secret manager—not in source control. Bootstrap is
+idempotent: repeated startup does not create duplicates and never overwrites an
+existing administrator password. If the configured email belongs to a non-admin
+user, startup fails safely.
+
+After bootstrap, go to `http://localhost:5173/admin/login`. From the admin
+console you can:
 
 - **Dashboard** — platform-wide counts (factories, labs, jobs, disputes) and
   gross revenue / commission earned.
@@ -96,26 +159,12 @@ the admin console you can:
   jobs booked from that point forward (jobs already booked keep the rate
   they were created with).
 
-To change the admin email/password, set environment variables before
-starting the backend for the first time (they only take effect on the very
-first run, when the admin account is created):
-
-```bash
-# macOS/Linux
-export DIGICALX_ADMIN_EMAIL="you@yourcompany.com"
-export DIGICALX_ADMIN_PASSWORD="a-strong-password"
-uvicorn app.main:app --reload --port 8000
-
-# Windows CMD
-set DIGICALX_ADMIN_EMAIL=you@yourcompany.com
-set DIGICALX_ADMIN_PASSWORD=a-strong-password
-uvicorn app.main:app --reload --port 8000
-```
-
-If the backend has already run once (and `digi_calx.db` already exists),
-either delete `digi_calx.db` and restart, or log in with the existing admin
-account and change credentials via the database directly — there's no
-in-app "change admin password" screen in this MVP.
+Bootstrap variables are for first-account creation, not credential rotation.
+Changing them later does not alter an existing account. Until a supported
+password-reset or administrator-management flow exists, treat lost credentials
+as an operational recovery event: stop the service, preserve and back up the
+database, and use a reviewed recovery procedure. Do not delete the database or
+edit password hashes directly as normal credential management.
 
 ## Project structure
 
@@ -178,9 +227,8 @@ frontend/
   factory or lab) with full oversight — organization directory with lab
   verification, a read-only view of every job with full financial/technical
   detail, dispute resolution, a platform-wide payments and wallet ledger,
-  and control over the global commission rate. A default admin account is
-  auto-created on first backend startup (see below for credentials and how
-  to change them).
+  and control over the global commission rate. First-administrator creation is
+  an explicit, disabled-by-default bootstrap operation (see above).
 
 ## What's intentionally out of scope for this MVP
 

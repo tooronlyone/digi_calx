@@ -8,10 +8,7 @@ from sqlalchemy.orm import Session
 
 from . import models
 from .database import get_db
-
-SECRET_KEY = "digi-calx-dev-secret-change-in-production"
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days for local dev convenience
+from .settings import get_settings
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
@@ -25,16 +22,21 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
-def create_access_token(data: dict, expires_minutes: int = ACCESS_TOKEN_EXPIRE_MINUTES) -> str:
+def create_access_token(data: dict, expires_minutes: Optional[int] = None) -> str:
+    settings = get_settings()
+    lifetime = settings.access_token_expire_minutes if expires_minutes is None else expires_minutes
+    if lifetime <= 0:
+        raise ValueError("Token expiration must be positive")
     to_encode = data.copy()
-    expire = datetime.datetime.utcnow() + datetime.timedelta(minutes=expires_minutes)
+    expire = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=lifetime)
     to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return jwt.encode(to_encode, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
 def decode_token(token: str) -> Optional[dict]:
+    settings = get_settings()
     try:
-        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
     except JWTError:
         return None
 

@@ -2,6 +2,7 @@ import os
 import uuid
 import shutil
 import datetime
+from contextlib import asynccontextmanager
 from typing import List, Optional
 
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from . import models, schemas, auth
 from .database import Base, engine, get_db
+from .settings import Settings, get_settings
 
 PLATFORM_COMMISSION_RATE = 0.10  # fallback default; the live rate is stored in PlatformConfig
 
@@ -35,29 +37,41 @@ def attach_rating(db: Session, org: models.Organization) -> models.Organization:
     org.rating_count = count or 0
     return org
 
-Base.metadata.create_all(bind=engine)
+def bootstrap_admin(db: Session, settings: Settings) -> Optional[models.User]:
+    if not settings.admin_bootstrap_enabled:
+        return None
+    configured_email = str(settings.admin_bootstrap_email)
+    existing_email = db.query(models.User).filter(models.User.email == configured_email).first()
+    if existing_email:
+        if not existing_email.is_admin:
+            raise RuntimeError("Configured bootstrap email already belongs to a non-admin user")
+        return existing_email
 
-ADMIN_EMAIL = os.environ.get("DIGICALX_ADMIN_EMAIL", "admin@digicalx.pk")
-ADMIN_PASSWORD = os.environ.get("DIGICALX_ADMIN_PASSWORD", "DigiCalX@Admin123")
+    existing_admin = db.query(models.User).filter(models.User.is_admin == True).first()  # noqa: E712
+    if existing_admin:
+        return existing_admin
+
+    admin = models.User(
+        email=configured_email,
+        hashed_password=auth.hash_password(settings.admin_bootstrap_password),
+        full_name="Platform Administrator",
+        role="admin",
+        organization_id=None,
+        is_admin=True,
+    )
+    db.add(admin)
+    db.commit()
+    db.refresh(admin)
+    return admin
 
 
-def seed_admin():
-    """Create the default platform admin account on first startup, if one doesn't exist yet."""
+def initialize_database(settings: Settings) -> None:
     from .database import SessionLocal
+
+    Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
-        existing = db.query(models.User).filter(models.User.is_admin == True).first()  # noqa: E712
-        if not existing:
-            admin = models.User(
-                email=ADMIN_EMAIL,
-                hashed_password=auth.hash_password(ADMIN_PASSWORD),
-                full_name="Platform Administrator",
-                role="admin",
-                organization_id=None,
-                is_admin=True,
-            )
-            db.add(admin)
-            db.commit()
+        bootstrap_admin(db, settings)
         if not db.query(models.PlatformConfig).first():
             db.add(models.PlatformConfig(commission_rate=PLATFORM_COMMISSION_RATE))
             db.commit()
@@ -65,13 +79,18 @@ def seed_admin():
         db.close()
 
 
-seed_admin()
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    initialize_database(get_settings())
+    yield
 
-app = FastAPI(title="Digi_CalX API", version="1.0")
+
+settings = get_settings()
+app = FastAPI(title="Digi_CalX API", version="1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origin_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
